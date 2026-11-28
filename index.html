@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="dark">
 <head>
@@ -56,6 +55,11 @@
     .run-bar > div { height: 100%; width: 100%; background: currentColor; transform: scaleX(0); transform-origin: left; will-change: transform; }
     .run-btn { border: 2px solid currentColor; color: inherit; background: transparent; min-width: 7rem; font-weight: 600; }
     .run-btn:hover, .run-btn:focus-visible { background: rgba(0,0,0,.2); color: inherit; }
+    .mood-btn { font-size: 2rem; line-height: 1; width: 3.75rem; height: 3.75rem; border-radius: 1rem;
+      border: 2px solid transparent; background: rgba(0,0,0,.15); color: inherit; }
+    .mood-btn:hover:not(:disabled), .mood-btn:focus-visible { background: rgba(0,0,0,.3); }
+    .mood-btn[aria-pressed="true"] { border-color: currentColor; background: rgba(0,0,0,.3); }
+    #view-run[data-type="done"] #run-time { font-size: clamp(4rem, 20vw, 8rem); }
     @media (prefers-reduced-motion: reduce) { #view-run { transition: none; } }
   </style>
 </head>
@@ -194,6 +198,17 @@
   <div id="run-time" aria-live="off">00:00</div>
   <div class="run-bar"><div id="run-progress"></div></div>
   <div id="run-meta" class="mb-4"></div>
+  <div id="run-mood" class="mb-4" hidden>
+    <div class="mb-2">How do you feel?</div>
+    <div class="d-flex justify-content-center gap-2" role="group" aria-label="Mood after workout">
+      <button type="button" class="mood-btn" data-mood="1" aria-pressed="false" aria-label="Rough" title="Rough">😖</button>
+      <button type="button" class="mood-btn" data-mood="2" aria-pressed="false" aria-label="Tired" title="Tired">😕</button>
+      <button type="button" class="mood-btn" data-mood="3" aria-pressed="false" aria-label="Okay" title="Okay">😐</button>
+      <button type="button" class="mood-btn" data-mood="4" aria-pressed="false" aria-label="Good" title="Good">🙂</button>
+      <button type="button" class="mood-btn" data-mood="5" aria-pressed="false" aria-label="Great" title="Great">😄</button>
+    </div>
+    <div id="run-mood-status" class="small mt-2" role="status" style="min-height:1.25rem"></div>
+  </div>
   <div class="d-flex flex-wrap justify-content-center gap-3">
     <button id="run-back" class="btn btn-lg run-btn" aria-label="Previous phase">&lsaquo; Back</button>
     <button id="run-pause" class="btn btn-lg run-btn">Pause</button>
@@ -491,14 +506,19 @@ const api = {
   async listSessions() {
     const { data, error } = await db
       .from("sessions")
-      .select("workout_name,duration_seconds,rounds_completed,completed,created_at")
+      .select("workout_name,duration_seconds,rounds_completed,completed,mood,created_at")
       .order("created_at", { ascending: false })
       .limit(HISTORY_FETCH);
     if (error) throw error;
     return data;
   },
   async createSession(s) {
-    const { error } = await db.from("sessions").insert(s);
+    const { data, error } = await db.from("sessions").insert(s).select("id").single();
+    if (error) throw error;
+    return data.id;
+  },
+  async setMood(id, mood) {
+    const { error } = await db.from("sessions").update({ mood }).eq("id", id);
     if (error) throw error;
   },
   async getProfile() {
@@ -767,7 +787,8 @@ async function renderHistory() {
     list.replaceChildren(...sessions.slice(0, HISTORY_SHOW).map((s) =>
       el("div", { class: "panel px-3 py-2 d-flex justify-content-between align-items-center" },
         el("div", {},
-          el("div", { class: "fw-semibold" }, s.workout_name),
+          el("div", { class: "fw-semibold" }, s.workout_name,
+            MOODS[s.mood] ? el("span", { class: "ms-2", role: "img", "aria-label": MOODS[s.mood].label, title: MOODS[s.mood].label }, MOODS[s.mood].emoji) : ""),
           el("div", { class: "text-secondary small" }, new Date(s.created_at).toLocaleString())),
         el("div", { class: "text-end" },
           el("div", {}, fmtLong(s.duration_seconds)),
@@ -894,7 +915,18 @@ async function refreshWorkouts() {
 /* =========================================================
    run screen controller
    ========================================================= */
-let runner = null;   // { timer, workout }
+let runner = null;   // { timer, workout, saved }
+
+const MOODS = {
+  1: { emoji: "😖", label: "Rough" },
+  2: { emoji: "😕", label: "Tired" },
+  3: { emoji: "😐", label: "Okay" },
+  4: { emoji: "🙂", label: "Good" },
+  5: { emoji: "😄", label: "Great" },
+};
+const moodBox = $("#run-mood");
+const moodStatus = $("#run-mood-status");
+const moodButtons = [...moodBox.querySelectorAll("[data-mood]")];
 
 const run = {
   view: $("#view-run"), phase: $("#run-phase"), time: $("#run-time"),
@@ -939,7 +971,9 @@ function startRun(workout) {
       run.pause.hidden = run.back.hidden = run.skip.hidden = true;
       run.quit.textContent = "Close";
       sound.beep(1318, 500);
-      await saveSession(true);
+      showMood();
+      runner.saved = saveSession(true); // resolves to the new session id (or null)
+      await runner.saved;
     },
   });
 
@@ -947,21 +981,22 @@ function startRun(workout) {
   run.pause.hidden = run.back.hidden = run.skip.hidden = false;
   run.pause.textContent = "Pause";
   run.quit.textContent = "Quit";
+  moodBox.hidden = true;
   run.view.hidden = false;
   document.body.style.overflow = "hidden";
   timer.start();
 }
 
 async function saveSession(completed) {
-  if (!runner) return;
+  if (!runner) return null;
   const { timer, workout } = runner;
   // an untouched full run is exactly the planned length; otherwise use real time spent
   const clean = completed && !timer.navigated;
   const duration = clean ? workoutTotal(workout) : timer.activeSeconds();
   const rounds = clean ? workout.rounds : timer.roundsCompleted();
-  if (duration < 1) return;
+  if (duration < 1) return null;
   try {
-    await api.createSession({
+    const id = await api.createSession({
       workout_id: workout.id ?? null,
       workout_name: workout.name,
       duration_seconds: duration,
@@ -969,14 +1004,44 @@ async function saveSession(completed) {
       completed,
     });
     markStale("history", "leaderboard", "profile");
-  } catch (err) { showAlert(`Session was not saved: ${err.message}`); }
+    return id;
+  } catch (err) { showAlert(`Session was not saved: ${err.message}`); return null; }
 }
+
+function showMood() {
+  for (const b of moodButtons) b.setAttribute("aria-pressed", "false");
+  moodStatus.textContent = "";
+  moodBox.hidden = false;
+}
+
+// the overlay covers #alert-box, so mood feedback goes in its own status line
+moodBox.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-mood]");
+  if (!b || !runner || b.disabled) return;
+  const saved = runner.saved; // captured: the run may be closed while we await
+  const mood = Number(b.dataset.mood);
+  for (const x of moodButtons) x.disabled = true;
+  moodStatus.textContent = "Saving…";
+  try {
+    const id = await saved;
+    if (!id) throw new Error("The workout wasn't saved, so the mood can't be added.");
+    await api.setMood(id, mood);
+    for (const x of moodButtons) x.setAttribute("aria-pressed", String(x === b));
+    moodStatus.textContent = `Saved: ${MOODS[mood].label}`;
+    markStale("history");
+  } catch (err) {
+    moodStatus.textContent = err.message;
+  } finally {
+    for (const x of moodButtons) x.disabled = false;
+  }
+});
 
 function closeRun() {
   runner?.timer.stop();
   runner = null;
   unlockScreen();
   run.view.hidden = true;
+  moodBox.hidden = true;
   document.body.style.overflow = "";
 }
 
