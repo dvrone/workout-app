@@ -8,6 +8,7 @@ create table if not exists public.workouts (
   rounds int not null check (rounds between 1 and 100),
   work_seconds int not null check (work_seconds between 1 and 3600),
   rest_seconds int not null default 0 check (rest_seconds between 0 and 3600),
+  exercises jsonb not null default '[]'::jsonb check (jsonb_typeof(exercises) = 'array'),
   created_at timestamptz not null default now()
 );
 
