@@ -6,7 +6,8 @@
   <title>Interval Timer</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <style>
     :root {
@@ -25,8 +26,8 @@
     .workout-name { font-family: "Barlow Condensed", sans-serif; font-weight: 700; font-size: 1.5rem; line-height: 1.1; }
     .btn-work { background: var(--work); color: #1a1400; border: 0; font-weight: 600; }
     .btn-work:hover, .btn-work:focus-visible { background: #ffbc1f; color: #1a1400; }
+    .tab-pane[hidden] { display: none; }
 
-    /* Run screen: the one loud part of the app. Background colour = current phase. */
     #view-run {
       position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column;
       align-items: center; justify-content: center; text-align: center; padding: 1.5rem;
@@ -41,7 +42,8 @@
     #run-time  { font-size: clamp(6rem, 34vw, 15rem); line-height: .95; font-family: "Barlow Condensed", sans-serif; font-weight: 700; font-variant-numeric: tabular-nums; }
     #run-meta  { font-size: 1.25rem; opacity: .85; }
     .run-bar { width: min(32rem, 90vw); height: .6rem; background: rgba(0,0,0,.25); border-radius: 1rem; overflow: hidden; margin: 1.5rem 0; }
-    .run-bar > div { height: 100%; width: 0; background: currentColor; }
+    /* transform instead of width: no layout work on every tick */
+    .run-bar > div { height: 100%; width: 100%; background: currentColor; transform: scaleX(0); transform-origin: left; will-change: transform; }
     .run-btn { border: 2px solid currentColor; color: inherit; background: transparent; min-width: 8rem; font-weight: 600; }
     .run-btn:hover, .run-btn:focus-visible { background: rgba(0,0,0,.2); color: inherit; }
     @media (prefers-reduced-motion: reduce) { #view-run { transition: none; } }
@@ -57,12 +59,10 @@
 </nav>
 
 <main class="container py-4" style="max-width: 720px;">
-  <div id="alert-box"></div>
+  <div id="alert-box" role="status"></div>
 
-  <!-- Loading -->
   <div id="view-loading" class="text-center text-secondary py-5">Loading…</div>
 
-  <!-- Auth -->
   <section id="view-auth" hidden>
     <div class="panel p-4">
       <h1 class="display-font fs-2 mb-3">Sign in to save your workouts</h1>
@@ -83,67 +83,63 @@
     </div>
   </section>
 
-  <!-- App -->
   <section id="view-app" hidden>
-    <ul class="nav nav-pills mb-4 gap-2" role="tablist">
-      <li class="nav-item"><button class="nav-link active" data-bs-toggle="pill" data-bs-target="#tab-workouts" type="button">Workouts</button></li>
-      <li class="nav-item"><button class="nav-link" data-bs-toggle="pill" data-bs-target="#tab-history" type="button">History</button></li>
-    </ul>
+    <div class="nav nav-pills mb-4 gap-2" role="tablist" id="tabs">
+      <button class="nav-link active" role="tab" aria-selected="true" data-tab="workouts" type="button">Workouts</button>
+      <button class="nav-link" role="tab" aria-selected="false" data-tab="history" type="button">History</button>
+    </div>
 
-    <div class="tab-content">
-      <div class="tab-pane fade show active" id="tab-workouts">
-        <div class="panel p-4 mb-4">
-          <h2 class="display-font fs-3 mb-3">New workout</h2>
-          <form id="workout-form" class="row g-3">
-            <div class="col-12">
-              <label for="w-name" class="form-label">Name</label>
-              <input id="w-name" class="form-control" maxlength="80" placeholder="Tabata, core circuit…" required>
-            </div>
-            <div class="col-6 col-md-3">
-              <label for="w-warmup" class="form-label">Warm-up (s)</label>
-              <input id="w-warmup" type="number" class="form-control" min="0" max="600" value="10" required>
-            </div>
-            <div class="col-6 col-md-3">
-              <label for="w-rounds" class="form-label">Rounds</label>
-              <input id="w-rounds" type="number" class="form-control" min="1" max="100" value="8" required>
-            </div>
-            <div class="col-6 col-md-3">
-              <label for="w-work" class="form-label">Work (s)</label>
-              <input id="w-work" type="number" class="form-control" min="1" max="3600" value="20" required>
-            </div>
-            <div class="col-6 col-md-3">
-              <label for="w-rest" class="form-label">Rest (s)</label>
-              <input id="w-rest" type="number" class="form-control" min="0" max="3600" value="10" required>
-            </div>
-            <div class="col-12">
-              <label for="w-exercises" class="form-label">Exercises (optional, one per line, repeated in order)</label>
-              <textarea id="w-exercises" class="form-control" rows="3" placeholder="Push-ups&#10;Squats&#10;Plank"></textarea>
-            </div>
-            <div class="col-12 d-flex justify-content-between align-items-center">
-              <span id="w-total" class="text-secondary"></span>
-              <button type="submit" class="btn btn-work">Save workout</button>
-            </div>
-          </form>
-        </div>
-
-        <h2 class="display-font fs-3 mb-3">Starter workouts</h2>
-        <div id="category-bar" class="d-flex flex-nowrap overflow-auto gap-2 pb-2 mb-3" role="group" aria-label="Workout categories"></div>
-        <div id="preset-list" class="vstack gap-3 mb-5"></div>
-
-        <h2 class="display-font fs-3 mb-3">My workouts</h2>
-        <div id="workout-list" class="vstack gap-3"></div>
+    <div id="tab-workouts" class="tab-pane">
+      <div class="panel p-4 mb-4">
+        <h2 class="display-font fs-3 mb-3">New workout</h2>
+        <form id="workout-form" class="row g-3">
+          <div class="col-12">
+            <label for="w-name" class="form-label">Name</label>
+            <input id="w-name" class="form-control" maxlength="80" placeholder="Tabata, core circuit…" required>
+          </div>
+          <div class="col-6 col-md-3">
+            <label for="w-warmup" class="form-label">Warm-up (s)</label>
+            <input id="w-warmup" type="number" class="form-control" min="0" max="600" value="10" required>
+          </div>
+          <div class="col-6 col-md-3">
+            <label for="w-rounds" class="form-label">Rounds</label>
+            <input id="w-rounds" type="number" class="form-control" min="1" max="100" value="8" required>
+          </div>
+          <div class="col-6 col-md-3">
+            <label for="w-work" class="form-label">Work (s)</label>
+            <input id="w-work" type="number" class="form-control" min="1" max="3600" value="20" required>
+          </div>
+          <div class="col-6 col-md-3">
+            <label for="w-rest" class="form-label">Rest (s)</label>
+            <input id="w-rest" type="number" class="form-control" min="0" max="3600" value="10" required>
+          </div>
+          <div class="col-12">
+            <label for="w-exercises" class="form-label">Exercises (optional, one per line, repeated in order)</label>
+            <textarea id="w-exercises" class="form-control" rows="3" placeholder="Push-ups&#10;Squats&#10;Plank"></textarea>
+          </div>
+          <div class="col-12 d-flex justify-content-between align-items-center">
+            <span id="w-total" class="text-secondary"></span>
+            <button type="submit" class="btn btn-work">Save workout</button>
+          </div>
+        </form>
       </div>
 
-      <div class="tab-pane fade" id="tab-history">
-        <div id="history-summary" class="text-secondary mb-3"></div>
-        <div id="history-list" class="vstack gap-2"></div>
-      </div>
+      <h2 class="display-font fs-3 mb-3">Starter workouts</h2>
+      <div id="category-bar" class="d-flex flex-nowrap overflow-auto gap-2 pb-2 mb-3" role="group" aria-label="Workout categories"></div>
+      <div id="preset-list" class="vstack gap-3 mb-5"></div>
+
+      <h2 class="display-font fs-3 mb-3">My workouts</h2>
+      <div id="workout-list" class="vstack gap-3"></div>
+    </div>
+
+    <div id="tab-history" class="tab-pane" hidden>
+      <div id="history-summary" class="text-secondary mb-3"></div>
+      <div id="history-list" class="vstack gap-2"></div>
     </div>
   </section>
 </main>
 
-<!-- Run screen -->
-<div id="view-run" hidden data-type="warmup" role="dialog" aria-label="Workout in progress">
+<div id="view-run" hidden data-type="warmup" role="dialog" aria-modal="true" aria-label="Workout in progress">
   <div id="run-phase">Get ready</div>
   <div id="run-time" aria-live="off">00:00</div>
   <div class="run-bar"><div id="run-progress"></div></div>
@@ -154,9 +150,15 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<!-- Bootstrap JS removed: tabs and alert dismissal are ~15 lines below. -->
 <script type="module">
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
+/* =========================================================
+   boot-time parallelism: the Supabase library and the config
+   request start together instead of one after the other
+   ========================================================= */
+const SUPABASE_URL = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
+const supabaseLib = import(SUPABASE_URL);
+const configReq = fetch("/.netlify/functions/config");
 
 /* =========================================================
    utils
@@ -176,37 +178,41 @@ const workoutTotal = (w) =>
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
-  Object.entries(props).forEach(([k, v]) => {
+  for (const [k, v] of Object.entries(props)) {
     if (k === "class") node.className = v;
     else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
     else node.setAttribute(k, v);
-  });
-  children.flat().forEach((c) => node.append(c instanceof Node ? c : document.createTextNode(c)));
+  }
+  node.append(...children.flat().map((c) => (c instanceof Node ? c : document.createTextNode(c))));
   return node;
 }
 
 function showAlert(message, type = "danger") {
-  const box = $("#alert-box");
-  box.replaceChildren(
+  $("#alert-box").replaceChildren(
     el("div", { class: `alert alert-${type} alert-dismissible`, role: "alert" },
       message,
-      el("button", { type: "button", class: "btn-close", "data-bs-dismiss": "alert", "aria-label": "Close" }))
+      el("button", { type: "button", class: "btn-close", "aria-label": "Close", onclick: clearAlert }))
   );
 }
 const clearAlert = () => $("#alert-box").replaceChildren();
 
 function showView(name) {
-  ["loading", "auth", "app"].forEach((v) => ($(`#view-${v}`).hidden = v !== name));
+  for (const v of ["loading", "auth", "app"]) $(`#view-${v}`).hidden = v !== name;
   $("#btn-signout").hidden = name !== "app";
 }
 
+/* run a button's async action with a lock so double-clicks can't fire it twice */
+async function busy(btn, fn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try { await fn(); } finally { btn.disabled = false; }
+}
+
 /* =========================================================
-   config + supabase client
-   (Netlify env vars are server-side, so a tiny function hands the
-   public URL + anon key to the browser at runtime)
+   supabase client
    ========================================================= */
 async function loadSupabase() {
-  const res = await fetch("/.netlify/functions/config");
+  const [{ createClient }, res] = await Promise.all([supabaseLib, configReq]);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Could not load configuration.");
   return createClient(data.url, data.anonKey);
@@ -214,9 +220,6 @@ async function loadSupabase() {
 
 /* =========================================================
    timer engine (no DOM code in here)
-   Uses an absolute end timestamp, so it stays correct when the
-   tab is throttled or the screen sleeps. A "count down by 1 each
-   tick" timer would drift and freeze in those cases.
    ========================================================= */
 function buildPhases(w) {
   const phases = [];
@@ -234,13 +237,11 @@ class IntervalTimer {
 
   constructor(phases, callbacks) {
     this.#phases = phases;
-    this.#cb = callbacks; // { onTick(remainingMs, phase), onPhase(phase, index), onDone() }
+    this.#cb = callbacks;
     this.#remainingMs = phases[0].seconds * 1000;
   }
 
   get running() { return this.#endAt !== null; }
-  get phases() { return this.#phases; }
-  get index() { return this.#index; }
 
   start() {
     this.#cb.onPhase(this.#phases[this.#index], this.#index);
@@ -267,15 +268,17 @@ class IntervalTimer {
   }
 
   elapsedSeconds() {
-    const before = this.#phases.slice(0, this.#index).reduce((a, p) => a + p.seconds, 0);
+    let before = 0;
+    for (let i = 0; i < this.#index; i++) before += this.#phases[i].seconds;
     const cur = this.#phases[this.#index];
     const remaining = this.running ? Math.max(0, this.#endAt - Date.now()) : this.#remainingMs;
     return Math.round(before + (cur ? cur.seconds - remaining / 1000 : 0));
   }
 
   roundsCompleted() {
-    // a round counts as done once its work phase has fully finished
-    return this.#phases.slice(0, this.#index).filter((p) => p.type === "work").length;
+    let n = 0;
+    for (let i = 0; i < this.#index; i++) if (this.#phases[i].type === "work") n++;
+    return n;
   }
 
   #tick() {
@@ -287,7 +290,7 @@ class IntervalTimer {
         this.#cb.onDone();
         return;
       }
-      remaining += this.#phases[this.#index].seconds * 1000; // carry the overshoot
+      remaining += this.#phases[this.#index].seconds * 1000;
       this.#endAt = Date.now() + remaining;
       this.#cb.onPhase(this.#phases[this.#index], this.#index);
     }
@@ -300,26 +303,39 @@ class IntervalTimer {
    ========================================================= */
 const sound = {
   ctx: null,
-  init() { // must run inside a click handler (browser autoplay rules)
+  init() {
     this.ctx ||= new (window.AudioContext || window.webkitAudioContext)();
     if (this.ctx.state === "suspended") this.ctx.resume();
   },
   beep(freq = 880, ms = 120) {
     if (!this.ctx) return;
+    const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
     osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.25, this.ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + ms / 1000);
+    gain.gain.setValueAtTime(0.25, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + ms / 1000);
     osc.connect(gain).connect(this.ctx.destination);
-    osc.start();
-    osc.stop(this.ctx.currentTime + ms / 1000);
+    osc.start(t);
+    osc.stop(t + ms / 1000);
   },
 };
 
 let wakeLock = null;
-async function lockScreen() { try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* unsupported or denied */ } }
-async function unlockScreen() { try { await wakeLock?.release(); } catch { /* ignore */ } wakeLock = null; }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && runner) lockScreen(); });
+async function lockScreen() {
+  if (wakeLock) return; // don't stack locks on repeated visibility changes
+  try {
+    wakeLock = await navigator.wakeLock?.request("screen");
+    wakeLock?.addEventListener("release", () => { wakeLock = null; });
+  } catch { /* unsupported or denied */ }
+}
+async function unlockScreen() {
+  const lock = wakeLock;
+  wakeLock = null;
+  try { await lock?.release(); } catch { /* ignore */ }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && runner) lockScreen();
+});
 
 /* =========================================================
    data layer
@@ -341,7 +357,11 @@ const api = {
     if (error) throw error;
   },
   async listSessions() {
-    const { data, error } = await db.from("sessions").select("*").order("created_at", { ascending: false }).limit(50);
+    const { data, error } = await db
+      .from("sessions")
+      .select("workout_name,duration_seconds,rounds_completed,completed,created_at") // only what History shows
+      .order("created_at", { ascending: false })
+      .limit(50);
     if (error) throw error;
     return data;
   },
@@ -352,15 +372,11 @@ const api = {
 };
 
 /* =========================================================
-   rendering
+   starter workouts (live in code, not in the database)
    ========================================================= */
-/* Starter workouts: 7 categories x 3 levels, bodyweight only (a chair at most).
-   They live in code, not in the database, so you can edit them and redeploy
-   without touching anyone's saved data. */
 const LEVELS = ["Beginner", "Intermediate", "Advanced"];
 const CATEGORIES = ["Chest", "Abs", "Core", "Back & shoulder", "Legs", "Stretching", "HIIT"];
 
-// Exercises are cycled for `laps` laps, so rounds = exercises x laps.
 const LEVEL_TIMING = {
   Beginner:     { warmup: 15, work: 30, rest: 30, laps: 2 },
   Intermediate: { warmup: 10, work: 40, rest: 20, laps: 3 },
@@ -413,6 +429,17 @@ const PRESETS = [
   mk("HIIT", "Advanced", "40 seconds on, 20 off, 8 rounds.", [], { warmup: 10, rounds: 8, work: 40, rest: 20 }),
 ];
 
+// group + sort once, not on every category click
+const PRESETS_BY_CATEGORY = Object.fromEntries(
+  CATEGORIES.map((c) => [
+    c,
+    PRESETS.filter((p) => p.category === c).sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level)),
+  ])
+);
+
+/* =========================================================
+   rendering
+   ========================================================= */
 let activeCategory = CATEGORIES[0];
 
 function renderCategoryBar() {
@@ -427,11 +454,7 @@ function renderCategoryBar() {
 }
 
 function renderPresets() {
-  const list = PRESETS
-    .filter((p) => p.category === activeCategory)
-    .sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
-
-  $("#preset-list").replaceChildren(...list.map((p) =>
+  $("#preset-list").replaceChildren(...PRESETS_BY_CATEGORY[activeCategory].map((p) =>
     el("div", { class: "panel p-3 d-flex align-items-center gap-3 flex-wrap" },
       el("div", { class: "flex-grow-1" },
         el("div", { class: "workout-name" }, p.level),
@@ -441,7 +464,7 @@ function renderPresets() {
           `${p.rounds} rounds × ${p.work_seconds}s work` + (p.rest_seconds ? ` / ${p.rest_seconds}s rest` : "") +
           ` · ${fmtLong(workoutTotal(p))}`)),
       el("button", { class: "btn btn-work", onclick: () => startRun(p) }, "Start"),
-      el("button", { class: "btn btn-outline-secondary btn-sm", onclick: () => saveCopy(p) }, "Save a copy"))
+      el("button", { class: "btn btn-outline-secondary btn-sm", onclick: (e) => busy(e.currentTarget, () => saveCopy(p)) }, "Save a copy"))
   ));
 }
 
@@ -482,7 +505,12 @@ function renderWorkouts() {
   ));
 }
 
+/* ---- history: loaded lazily, only when the tab is open and data is stale ---- */
+let historyStale = true;
+let activeTab = "workouts";
+
 async function renderHistory() {
+  historyStale = false;
   const list = $("#history-list");
   try {
     const sessions = await api.listSessions();
@@ -504,8 +532,28 @@ async function renderHistory() {
           el("div", { class: "small " + (s.completed ? "text-success" : "text-warning") },
             s.completed ? "Completed" : `Stopped · ${s.rounds_completed} rounds`)))
     ));
-  } catch (err) { showAlert(err.message); }
+  } catch (err) { historyStale = true; showAlert(err.message); }
 }
+
+function markHistoryStale() {
+  historyStale = true;
+  if (activeTab === "history") renderHistory();
+}
+
+function selectTab(name) {
+  activeTab = name;
+  for (const b of document.querySelectorAll("#tabs [data-tab]")) {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  }
+  for (const t of ["workouts", "history"]) $(`#tab-${t}`).hidden = t !== name;
+  if (name === "history" && historyStale) renderHistory();
+}
+$("#tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab]");
+  if (b) selectTab(b.dataset.tab);
+});
 
 async function refreshWorkouts() {
   try { workouts = await api.listWorkouts(); renderWorkouts(); }
@@ -516,50 +564,59 @@ async function refreshWorkouts() {
    run screen controller
    ========================================================= */
 let runner = null;   // { timer, workout }
-let lastBeepSec = null;
+
+// cache DOM nodes: the tick handler runs ~5x per second
+const run = {
+  view: $("#view-run"), phase: $("#run-phase"), time: $("#run-time"),
+  bar: $("#run-progress"), meta: $("#run-meta"), pause: $("#run-pause"), quit: $("#run-quit"),
+};
 
 function startRun(workout) {
+  if (runner) return;
   clearAlert();
   sound.init();
   lockScreen();
   const phases = buildPhases(workout);
-  const view = $("#view-run");
   const totalRounds = workout.rounds;
+  let lastSec = null;
 
   const timer = new IntervalTimer(phases, {
     onPhase(phase, i) {
-      view.dataset.type = phase.type;
-      $("#run-phase").textContent = phase.label;
-      const nextWork = phases.slice(i + 1).find((ph) => ph.type === "work");
+      run.view.dataset.type = phase.type;
+      run.phase.textContent = phase.label;
+      let nextWork;
+      for (let j = i + 1; j < phases.length; j++) if (phases[j].type === "work") { nextWork = phases[j]; break; }
       const base = phase.round > 0 ? `Round ${phase.round} of ${totalRounds}` : "Starting soon";
-      $("#run-meta").textContent = nextWork && nextWork.label !== "Work" ? `${base} · Next: ${nextWork.label}` : base;
-      lastBeepSec = null;
+      run.meta.textContent = nextWork && nextWork.label !== "Work" ? `${base} · Next: ${nextWork.label}` : base;
+      lastSec = null;
       if (i > 0) sound.beep(phase.type === "work" ? 1175 : 660, 350);
     },
     onTick(remainingMs, phase) {
+      run.bar.style.transform = `scaleX(${1 - remainingMs / (phase.seconds * 1000)})`;
       const sec = Math.ceil(remainingMs / 1000);
-      $("#run-time").textContent = fmtClock(sec);
-      $("#run-progress").style.width = `${100 - (remainingMs / (phase.seconds * 1000)) * 100}%`;
-      if (sec <= 3 && sec !== lastBeepSec) { lastBeepSec = sec; sound.beep(880, 100); }
+      if (sec === lastSec) return; // text only changes once per second
+      lastSec = sec;
+      run.time.textContent = fmtClock(sec);
+      if (sec <= 3) sound.beep(880, 100);
     },
     async onDone() {
-      view.dataset.type = "done";
-      $("#run-phase").textContent = "Done";
-      $("#run-time").textContent = fmtClock(0);
-      $("#run-progress").style.width = "100%";
-      $("#run-meta").textContent = `${totalRounds} rounds complete`;
-      $("#run-pause").hidden = true;
-      $("#run-quit").textContent = "Close";
+      run.view.dataset.type = "done";
+      run.phase.textContent = "Done";
+      run.time.textContent = fmtClock(0);
+      run.bar.style.transform = "scaleX(1)";
+      run.meta.textContent = `${totalRounds} rounds complete`;
+      run.pause.hidden = true;
+      run.quit.textContent = "Close";
       sound.beep(1318, 500);
       await saveSession(true);
     },
   });
 
   runner = { timer, workout };
-  $("#run-pause").hidden = false;
-  $("#run-pause").textContent = "Pause";
-  $("#run-quit").textContent = "Quit";
-  view.hidden = false;
+  run.pause.hidden = false;
+  run.pause.textContent = "Pause";
+  run.quit.textContent = "Quit";
+  run.view.hidden = false;
   document.body.style.overflow = "hidden";
   timer.start();
 }
@@ -578,7 +635,7 @@ async function saveSession(completed) {
       rounds_completed: rounds,
       completed,
     });
-    renderHistory();
+    markHistoryStale();
   } catch (err) { showAlert(`Session was not saved: ${err.message}`); }
 }
 
@@ -586,24 +643,24 @@ function closeRun() {
   runner?.timer.stop();
   runner = null;
   unlockScreen();
-  $("#view-run").hidden = true;
+  run.view.hidden = true;
   document.body.style.overflow = "";
 }
 
-$("#run-pause").addEventListener("click", () => {
+run.pause.addEventListener("click", () => {
   if (!runner) return;
   const { timer } = runner;
-  if (timer.running) { timer.pause(); $("#run-pause").textContent = "Resume"; }
-  else { sound.init(); timer.resume(); $("#run-pause").textContent = "Pause"; }
+  if (timer.running) { timer.pause(); run.pause.textContent = "Resume"; }
+  else { sound.init(); timer.resume(); run.pause.textContent = "Pause"; }
 });
 
-$("#run-quit").addEventListener("click", async () => {
+run.quit.addEventListener("click", async () => {
   if (!runner) return;
-  const finished = $("#view-run").dataset.type === "done";
-  if (!finished) {
+  if (run.view.dataset.type !== "done") {
+    const wasRunning = runner.timer.running;   // don't un-pause a paused workout on "Cancel"
     runner.timer.pause();
     if (confirm("Stop this workout? Your progress will be saved to History.")) await saveSession(false);
-    else { runner.timer.resume(); return; }
+    else { if (wasRunning) runner.timer.resume(); return; }
   }
   closeRun();
 });
@@ -611,29 +668,43 @@ $("#run-quit").addEventListener("click", async () => {
 /* =========================================================
    forms + auth
    ========================================================= */
-function readWorkoutForm() {
+const wf = {
+  name: $("#w-name"), warmup: $("#w-warmup"), rounds: $("#w-rounds"),
+  work: $("#w-work"), rest: $("#w-rest"), ex: $("#w-exercises"), total: $("#w-total"),
+};
+const intOr = (input, fallback) => parseInt(input.value, 10) || fallback;
+
+function readTimingFields() {
   return {
-    name: $("#w-name").value.trim(),
-    warmup_seconds: parseInt($("#w-warmup").value, 10) || 0,
-    rounds: parseInt($("#w-rounds").value, 10) || 1,
-    work_seconds: parseInt($("#w-work").value, 10) || 1,
-    rest_seconds: parseInt($("#w-rest").value, 10) || 0,
-    exercises: $("#w-exercises").value
-      .split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 30).map((x) => x.slice(0, 60)),
+    warmup_seconds: intOr(wf.warmup, 0),
+    rounds: intOr(wf.rounds, 1),
+    work_seconds: intOr(wf.work, 1),
+    rest_seconds: intOr(wf.rest, 0),
   };
 }
-function updateTotal() { $("#w-total").textContent = `Total: ${fmtLong(workoutTotal(readWorkoutForm()))}`; }
-["#w-warmup", "#w-rounds", "#w-work", "#w-rest"].forEach((s) => $(s).addEventListener("input", updateTotal));
+function readWorkoutForm() {
+  return {
+    name: wf.name.value.trim(),
+    ...readTimingFields(),
+    exercises: wf.ex.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 30).map((x) => x.slice(0, 60)),
+  };
+}
+// total only needs the numbers, so skip parsing the textarea
+function updateTotal() { wf.total.textContent = `Total: ${fmtLong(workoutTotal(readTimingFields()))}`; }
+for (const f of [wf.warmup, wf.rounds, wf.work, wf.rest]) f.addEventListener("input", updateTotal);
 
 $("#workout-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  clearAlert();
-  try {
-    await api.createWorkout(readWorkoutForm());
-    $("#w-name").value = "";
-    $("#w-exercises").value = "";
-    await refreshWorkouts();
-  } catch (err) { showAlert(err.message); }
+  const btn = e.submitter ?? $("button[type=submit]", e.currentTarget);
+  await busy(btn, async () => {
+    clearAlert();
+    try {
+      await api.createWorkout(readWorkoutForm());
+      wf.name.value = "";
+      wf.ex.value = "";
+      await refreshWorkouts();
+    } catch (err) { showAlert(err.message); }
+  });
 });
 
 async function removeWorkout(w) {
@@ -644,47 +715,58 @@ async function removeWorkout(w) {
 
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  clearAlert();
-  const { error } = await db.auth.signInWithPassword({ email: $("#auth-email").value, password: $("#auth-password").value });
-  if (error) showAlert(error.message);
+  await busy($("#btn-signin"), async () => {
+    clearAlert();
+    const { error } = await db.auth.signInWithPassword({ email: $("#auth-email").value, password: $("#auth-password").value });
+    if (error) showAlert(error.message);
+  });
 });
 
-$("#btn-signup").addEventListener("click", async () => {
+$("#btn-signup").addEventListener("click", (e) => busy(e.currentTarget, async () => {
   clearAlert();
-  const form = $("#auth-form");
-  if (!form.reportValidity()) return;
+  if (!$("#auth-form").reportValidity()) return;
   const { data, error } = await db.auth.signUp({ email: $("#auth-email").value, password: $("#auth-password").value });
   if (error) return showAlert(error.message);
   if (!data.session) showAlert("Account created. Check your email to confirm it, then sign in.", "success");
-});
+}));
 
 $("#btn-signout").addEventListener("click", () => db.auth.signOut());
 
 /* =========================================================
    boot
    ========================================================= */
+let currentUserId; // undefined = nothing handled yet
+
 async function onSession(session) {
-  if (!session) { workouts = []; showView("auth"); return; }
+  const uid = session?.user?.id ?? null;
+  // Supabase also fires this for TOKEN_REFRESHED / USER_UPDATED; same user = nothing to reload
+  if (uid === currentUserId) return;
+  currentUserId = uid;
+
+  if (!uid) {
+    workouts = [];
+    historyStale = true;
+    showView("auth");
+    return;
+  }
   showView("app");
+  selectTab("workouts");
   updateTotal();
   renderCategoryBar();
   renderPresets();
-  await Promise.all([refreshWorkouts(), renderHistory()]);
+  historyStale = true;
+  await refreshWorkouts();
 }
 
 (async function main() {
   try {
     db = await loadSupabase();
+    // INITIAL_SESSION fires right after subscribing, so no separate getSession() call is needed
     db.auth.onAuthStateChange((_event, session) => {
       // defer: calling supabase inside this callback can deadlock the client
       setTimeout(() => onSession(session), 0);
     });
-    const { data } = await db.auth.getSession();
-    await onSession(data.session);
   } catch (err) {
-    showView("auth");
-    $("#view-auth").hidden = true;
-    $("#view-loading").hidden = false;
     $("#view-loading").textContent = "";
     showAlert(err.message);
   }
