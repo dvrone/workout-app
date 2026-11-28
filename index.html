@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="dark">
 <head>
@@ -33,6 +34,10 @@
     .week-bar-wrap { height: 4rem; display: flex; align-items: flex-end; }
     .week-bar { width: 100%; min-height: 3px; border-radius: 3px; background: var(--work); }
     .week-bar.empty { background: var(--line); }
+
+    /* leaderboard */
+    .lb-row.me { border-color: var(--work); box-shadow: 0 0 0 1px var(--work); }
+    .lb-rank { width: 2.25rem; text-align: center; }
 
     #view-run {
       position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column;
@@ -92,6 +97,8 @@
     <div class="nav nav-pills mb-4 gap-2" role="tablist" id="tabs">
       <button class="nav-link active" role="tab" aria-selected="true" data-tab="workouts" type="button">Workouts</button>
       <button class="nav-link" role="tab" aria-selected="false" data-tab="history" type="button">History</button>
+      <button class="nav-link" role="tab" aria-selected="false" data-tab="leaderboard" type="button">Leaderboard</button>
+      <button class="nav-link" role="tab" aria-selected="false" data-tab="profile" type="button">Profile</button>
     </div>
 
     <div id="tab-workouts" class="tab-pane">
@@ -145,6 +152,39 @@
       <div id="history-stats"></div>
       <div id="history-summary" class="text-secondary mb-3"></div>
       <div id="history-list" class="vstack gap-2"></div>
+    </div>
+
+    <div id="tab-leaderboard" class="tab-pane" hidden>
+      <div id="lb-period" class="d-flex gap-2 mb-3" role="group" aria-label="Leaderboard period">
+        <button type="button" class="btn btn-sm btn-work" data-period="week" aria-pressed="true">This week</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-period="all" aria-pressed="false">All time</button>
+      </div>
+      <div id="lb-list" class="vstack gap-2"></div>
+      <p class="text-secondary small mt-3 mb-0">Ranked by minutes trained. Weeks start on Monday (UTC). Only people who opted in are listed.</p>
+    </div>
+
+    <div id="tab-profile" class="tab-pane" hidden>
+      <div id="pf-stats"></div>
+      <div class="panel p-4">
+        <h2 class="display-font fs-3 mb-3">Profile</h2>
+        <form id="profile-form" class="vstack gap-3">
+          <div>
+            <div class="form-label">Email</div>
+            <div id="pf-email" class="text-secondary"></div>
+          </div>
+          <div>
+            <label for="pf-name" class="form-label">Display name</label>
+            <input id="pf-name" class="form-control" maxlength="24" pattern="[A-Za-z0-9_.\-]{3,24}" autocomplete="nickname" aria-describedby="pf-name-hint">
+            <div id="pf-name-hint" class="form-text">3–24 characters: letters, numbers, dot, dash or underscore. Must be unique.</div>
+          </div>
+          <div class="form-check form-switch">
+            <input id="pf-show" class="form-check-input" type="checkbox" role="switch">
+            <label for="pf-show" class="form-check-label">Show me on the leaderboard</label>
+            <div class="form-text">Others see only your display name, workouts and minutes. Never your email.</div>
+          </div>
+          <div><button type="submit" class="btn btn-work">Save profile</button></div>
+        </form>
+      </div>
     </div>
   </section>
 </main>
@@ -461,6 +501,22 @@ const api = {
     const { error } = await db.from("sessions").insert(s);
     if (error) throw error;
   },
+  async getProfile() {
+    const { data, error } = await db.from("profiles")
+      .select("display_name,show_on_leaderboard").eq("id", currentUserId).maybeSingle();
+    if (error) throw error;
+    return data;
+  },
+  async saveProfile(p) {
+    // upsert: also repairs the (unlikely) case where the signup trigger never made a row
+    const { error } = await db.from("profiles").upsert({ id: currentUserId, ...p });
+    if (error) throw error;
+  },
+  async leaderboard(period) {
+    const { data, error } = await db.rpc("get_leaderboard", { period });
+    if (error) throw error;
+    return data;
+  },
 };
 
 /* =========================================================
@@ -629,16 +685,17 @@ function computeStats(sessions) {
   return { today, current, best, weekCount, weekSec, perDay };
 }
 
+function statCard(value, label, col = "col-4") {
+  return el("div", { class: col },
+    el("div", { class: "panel p-3 text-center h-100" },
+      el("div", { class: "display-font fs-2 lh-1" }, value),
+      el("div", { class: "text-secondary small mt-1" }, label)));
+}
+
 function renderStats(sessions) {
   const box = $("#history-stats");
   if (!sessions.length) { box.replaceChildren(); return; }
   const st = computeStats(sessions);
-  const card = (value, label) =>
-    el("div", { class: "col-4" },
-      el("div", { class: "panel p-3 text-center h-100" },
-        el("div", { class: "display-font fs-2 lh-1" }, value),
-        el("div", { class: "text-secondary small mt-1" }, label)));
-
   const max = Math.max(...st.perDay, 1);
   const cols = st.perDay.map((sec, i) => {
     const dn = st.today - 6 + i;
@@ -652,24 +709,52 @@ function renderStats(sessions) {
 
   box.replaceChildren(
     el("div", { class: "row g-2 mb-3" },
-      card(String(st.current), st.current === 1 ? "Day streak" : "Day streak"),
-      card(String(st.weekCount), "Workouts this week"),
-      card(String(Math.round(st.weekSec / 60)), "Min this week")),
+      statCard(String(st.current), "Day streak"),
+      statCard(String(st.weekCount), "Workouts this week"),
+      statCard(String(Math.round(st.weekSec / 60)), "Min this week")),
     el("div", { class: "panel p-3 mb-3" },
       el("div", { class: "d-flex gap-2" }, ...cols),
       el("div", { class: "text-secondary small mt-2" }, `Last 7 days · best streak ${st.best} day${st.best === 1 ? "" : "s"}`))
   );
 }
 
-/* ---- history: lazy-loaded ---- */
-let historyStale = true;
+/* ---- lazy-loaded tabs: history, leaderboard, profile ---- */
+const TABS = ["workouts", "history", "leaderboard", "profile"];
+const stale = { history: true, leaderboard: true, profile: true };
 let activeTab = "workouts";
+let sessionsCache = null; // a promise; null = needs refetching
+let userEmail = "";
+let lbPeriod = "week";
+let lbRequest = 0;
+
+const getSessions = () =>
+  (sessionsCache ??= api.listSessions().catch((err) => { sessionsCache = null; throw err; }));
+
+const loaders = {
+  history: () => renderHistory(),
+  leaderboard: () => renderLeaderboard(),
+  profile: () => renderProfile(),
+};
+
+function markStale(...names) {
+  for (const n of names) stale[n] = true;
+  if (names.includes("history") || names.includes("profile")) sessionsCache = null;
+  if (names.includes(activeTab)) loaders[activeTab]?.();
+}
+
+function resetSessionState() {
+  for (const n of Object.keys(stale)) stale[n] = true;
+  sessionsCache = null;
+  for (const id of ["#history-stats", "#history-list", "#history-summary", "#lb-list", "#pf-stats"]) $(id).replaceChildren();
+  $("#pf-name").value = "";
+  $("#pf-show").checked = false;
+}
 
 async function renderHistory() {
-  historyStale = false;
+  stale.history = false;
   const list = $("#history-list");
   try {
-    const sessions = await api.listSessions();
+    const sessions = await getSessions();
     renderStats(sessions);
     const totalSec = sessions.reduce((a, s) => a + s.duration_seconds, 0);
     $("#history-summary").textContent = sessions.length
@@ -689,13 +774,102 @@ async function renderHistory() {
           el("div", { class: "small " + (s.completed ? "text-success" : "text-warning") },
             s.completed ? "Completed" : `Stopped · ${s.rounds_completed} rounds`)))
     ));
-  } catch (err) { historyStale = true; showAlert(err.message); }
+  } catch (err) { stale.history = true; showAlert(err.message); }
 }
 
-function markHistoryStale() {
-  historyStale = true;
-  if (activeTab === "history") renderHistory();
+/* ---- leaderboard ---- */
+async function renderLeaderboard() {
+  stale.leaderboard = false;
+  const list = $("#lb-list");
+  const myRequest = ++lbRequest; // ignore responses that arrive after a newer request
+  list.replaceChildren(el("p", { class: "text-secondary text-center py-3" }, "Loading…"));
+  try {
+    const rows = await api.leaderboard(lbPeriod);
+    if (myRequest !== lbRequest) return;
+
+    const optInHint = "Want to be listed? Set a display name and switch the leaderboard on in Profile, then finish a workout.";
+    if (!rows.length) {
+      list.replaceChildren(el("p", { class: "text-secondary text-center py-3" },
+        lbPeriod === "week" ? "Nobody has trained this week yet. " + optInHint : "Nobody is on the board yet. " + optInHint));
+      return;
+    }
+    const items = rows.map((r) =>
+      el("div", { class: "panel lb-row px-3 py-2 d-flex align-items-center gap-3" + (r.is_me ? " me" : "") },
+        el("div", { class: "display-font fs-4 lb-rank" }, String(r.rank)),
+        el("div", { class: "flex-grow-1" },
+          el("div", { class: "fw-semibold" }, r.display_name + (r.is_me ? " (you)" : "")),
+          el("div", { class: "text-secondary small" }, `${r.workouts} workout${Number(r.workouts) === 1 ? "" : "s"}`)),
+        el("div", { class: "text-end" },
+          el("div", { class: "display-font fs-4 lh-1" }, String(r.minutes)),
+          el("div", { class: "text-secondary small" }, "min"))));
+    if (!rows.some((r) => r.is_me)) items.push(el("p", { class: "text-secondary small text-center mt-2 mb-0" }, "You're not listed. " + optInHint));
+    list.replaceChildren(...items);
+  } catch (err) {
+    if (myRequest !== lbRequest) return;
+    stale.leaderboard = true;
+    list.replaceChildren();
+    showAlert(err.message);
+  }
 }
+
+$("#lb-period").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-period]");
+  if (!b || b.dataset.period === lbPeriod) return;
+  lbPeriod = b.dataset.period;
+  for (const x of document.querySelectorAll("#lb-period [data-period]")) {
+    const on = x === b;
+    x.classList.toggle("btn-work", on);
+    x.classList.toggle("btn-outline-secondary", !on);
+    x.setAttribute("aria-pressed", String(on));
+  }
+  renderLeaderboard();
+});
+
+/* ---- profile ---- */
+const NAME_RE = /^[A-Za-z0-9_.-]{3,24}$/;
+const pf = { name: $("#pf-name"), show: $("#pf-show"), email: $("#pf-email"), stats: $("#pf-stats") };
+
+function renderProfileStats(sessions) {
+  if (!sessions.length) { pf.stats.replaceChildren(); return; }
+  const st = computeStats(sessions);
+  const minutes = Math.round(sessions.reduce((a, s) => a + s.duration_seconds, 0) / 60);
+  const more = sessions.length >= HISTORY_FETCH ? "+" : ""; // we only load the latest HISTORY_FETCH
+  pf.stats.replaceChildren(
+    el("div", { class: "row g-2 mb-4" },
+      statCard(`${sessions.length}${more}`, "Workouts", "col-6 col-md-3"),
+      statCard(`${minutes}${more}`, "Minutes", "col-6 col-md-3"),
+      statCard(String(st.current), "Day streak", "col-6 col-md-3"),
+      statCard(String(st.best), "Best streak", "col-6 col-md-3")));
+}
+
+async function renderProfile() {
+  stale.profile = false;
+  pf.email.textContent = userEmail;
+  try {
+    const [prof, sessions] = await Promise.all([api.getProfile(), getSessions()]);
+    pf.name.value = prof?.display_name ?? "";
+    pf.show.checked = !!prof?.show_on_leaderboard;
+    renderProfileStats(sessions);
+  } catch (err) { stale.profile = true; showAlert(err.message); }
+}
+
+$("#profile-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await busy(e.submitter ?? $("button[type=submit]", e.currentTarget), async () => {
+    clearAlert();
+    const name = pf.name.value.trim();
+    const show = pf.show.checked;
+    if (name && !NAME_RE.test(name)) return showAlert("Use 3–24 letters, numbers, dots, dashes or underscores.");
+    if (show && !name) return showAlert("Choose a display name before joining the leaderboard.");
+    try {
+      await api.saveProfile({ display_name: name || null, show_on_leaderboard: show });
+      showAlert("Profile saved.", "success");
+      markStale("leaderboard");
+    } catch (err) {
+      showAlert(err.code === "23505" ? "That display name is taken. Try another." : err.message);
+    }
+  });
+});
 
 function selectTab(name) {
   activeTab = name;
@@ -704,8 +878,8 @@ function selectTab(name) {
     b.classList.toggle("active", on);
     b.setAttribute("aria-selected", String(on));
   }
-  for (const t of ["workouts", "history"]) $(`#tab-${t}`).hidden = t !== name;
-  if (name === "history" && historyStale) renderHistory();
+  for (const t of TABS) $(`#tab-${t}`).hidden = t !== name;
+  if (stale[name]) loaders[name]();
 }
 $("#tabs").addEventListener("click", (e) => {
   const b = e.target.closest("[data-tab]");
@@ -794,7 +968,7 @@ async function saveSession(completed) {
       rounds_completed: rounds,
       completed,
     });
-    markHistoryStale();
+    markStale("history", "leaderboard", "profile");
   } catch (err) { showAlert(`Session was not saved: ${err.message}`); }
 }
 
@@ -914,7 +1088,8 @@ async function onSession(session) {
 
   if (!uid) {
     workouts = [];
-    historyStale = true;
+    userEmail = "";
+    resetSessionState();
     showView("auth");
     return;
   }
@@ -923,7 +1098,8 @@ async function onSession(session) {
   updateTotal();
   renderCategoryBar();
   renderPresets();
-  historyStale = true;
+  userEmail = session.user.email ?? "";
+  resetSessionState();
   await refreshWorkouts();
 }
 
