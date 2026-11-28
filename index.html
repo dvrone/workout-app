@@ -28,6 +28,12 @@
     .btn-work:hover, .btn-work:focus-visible { background: #ffbc1f; color: #1a1400; }
     .tab-pane[hidden] { display: none; }
 
+    /* history chart */
+    .week-col { flex: 1 1 0; text-align: center; }
+    .week-bar-wrap { height: 4rem; display: flex; align-items: flex-end; }
+    .week-bar { width: 100%; min-height: 3px; border-radius: 3px; background: var(--work); }
+    .week-bar.empty { background: var(--line); }
+
     #view-run {
       position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column;
       align-items: center; justify-content: center; text-align: center; padding: 1.5rem;
@@ -42,9 +48,8 @@
     #run-time  { font-size: clamp(6rem, 34vw, 15rem); line-height: .95; font-family: "Barlow Condensed", sans-serif; font-weight: 700; font-variant-numeric: tabular-nums; }
     #run-meta  { font-size: 1.25rem; opacity: .85; }
     .run-bar { width: min(32rem, 90vw); height: .6rem; background: rgba(0,0,0,.25); border-radius: 1rem; overflow: hidden; margin: 1.5rem 0; }
-    /* transform instead of width: no layout work on every tick */
     .run-bar > div { height: 100%; width: 100%; background: currentColor; transform: scaleX(0); transform-origin: left; will-change: transform; }
-    .run-btn { border: 2px solid currentColor; color: inherit; background: transparent; min-width: 8rem; font-weight: 600; }
+    .run-btn { border: 2px solid currentColor; color: inherit; background: transparent; min-width: 7rem; font-weight: 600; }
     .run-btn:hover, .run-btn:focus-visible { background: rgba(0,0,0,.2); color: inherit; }
     @media (prefers-reduced-motion: reduce) { #view-run { transition: none; } }
   </style>
@@ -115,7 +120,11 @@
           </div>
           <div class="col-12">
             <label for="w-exercises" class="form-label">Exercises (optional, one per line, repeated in order)</label>
-            <textarea id="w-exercises" class="form-control" rows="3" placeholder="Push-ups&#10;Squats&#10;Plank"></textarea>
+            <textarea id="w-exercises" class="form-control" rows="4" aria-describedby="w-ex-hint" placeholder="Push-ups&#10;Squats | 45&#10;Plank | 60 | 15"></textarea>
+            <div id="w-ex-hint" class="form-text">
+              Optional per-exercise timing: <code>Name | work seconds | rest after</code>.
+              Leave a part empty to use the defaults above, e.g. <code>Plank || 15</code>.
+            </div>
           </div>
           <div class="col-12 d-flex justify-content-between align-items-center">
             <span id="w-total" class="text-secondary"></span>
@@ -133,6 +142,7 @@
     </div>
 
     <div id="tab-history" class="tab-pane" hidden>
+      <div id="history-stats"></div>
       <div id="history-summary" class="text-secondary mb-3"></div>
       <div id="history-list" class="vstack gap-2"></div>
     </div>
@@ -144,17 +154,17 @@
   <div id="run-time" aria-live="off">00:00</div>
   <div class="run-bar"><div id="run-progress"></div></div>
   <div id="run-meta" class="mb-4"></div>
-  <div class="d-flex gap-3">
+  <div class="d-flex flex-wrap justify-content-center gap-3">
+    <button id="run-back" class="btn btn-lg run-btn" aria-label="Previous phase">&lsaquo; Back</button>
     <button id="run-pause" class="btn btn-lg run-btn">Pause</button>
+    <button id="run-skip" class="btn btn-lg run-btn" aria-label="Next phase">Skip &rsaquo;</button>
     <button id="run-quit" class="btn btn-lg run-btn">Quit</button>
   </div>
 </div>
 
-<!-- Bootstrap JS removed: tabs and alert dismissal are ~15 lines below. -->
 <script type="module">
 /* =========================================================
-   boot-time parallelism: the Supabase library and the config
-   request start together instead of one after the other
+   boot-time parallelism: Supabase library + config request together
    ========================================================= */
 const SUPABASE_URL = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
 const supabaseLib = import(SUPABASE_URL);
@@ -173,8 +183,6 @@ const fmtLong = (sec) => {
   const m = Math.floor(sec / 60), s = sec % 60;
   return m ? `${m} min ${s ? s + " s" : ""}`.trim() : `${s} s`;
 };
-const workoutTotal = (w) =>
-  w.warmup_seconds + w.rounds * w.work_seconds + Math.max(0, w.rounds - 1) * w.rest_seconds;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -201,11 +209,51 @@ function showView(name) {
   $("#btn-signout").hidden = name !== "app";
 }
 
-/* run a button's async action with a lock so double-clicks can't fire it twice */
 async function busy(btn, fn) {
   if (btn.disabled) return;
   btn.disabled = true;
   try { await fn(); } finally { btn.disabled = false; }
+}
+
+/* =========================================================
+   exercises: a plain string, or { name, work_seconds?, rest_seconds? }
+   Old saved workouts (strings only) keep working unchanged.
+   ========================================================= */
+const exName = (e) => (typeof e === "string" ? e : e.name);
+
+function exLabel(e) {
+  if (typeof e === "string") return e;
+  const bits = [];
+  if (e.work_seconds != null) bits.push(`${e.work_seconds}s`);
+  if (e.rest_seconds != null) bits.push(`${e.rest_seconds}s rest`);
+  return bits.length ? `${e.name} (${bits.join(" / ")})` : e.name;
+}
+
+const hasCustomTiming = (w) => Array.isArray(w.exercises) && w.exercises.some((e) => typeof e === "object" && e);
+
+function clampInt(raw, min, max) {
+  if (raw === undefined || raw === "") return null;
+  const n = parseInt(raw, 10);
+  return Number.isNaN(n) ? null : Math.min(max, Math.max(min, n));
+}
+
+// "Squats | 45 | 15"  ->  { name, work_seconds: 45, rest_seconds: 15 }
+function parseExercises(text) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    const parts = line.split("|").map((x) => x.trim());
+    const name = parts[0].slice(0, 60);
+    if (!name) continue;
+    const work = clampInt(parts[1], 1, 3600);
+    const rest = clampInt(parts[2], 0, 3600);
+    if (work === null && rest === null) { out.push(name); continue; }
+    const obj = { name };
+    if (work !== null) obj.work_seconds = work;
+    if (rest !== null) obj.rest_seconds = rest;
+    out.push(obj);
+    if (out.length >= 30) break;
+  }
+  return out.slice(0, 30);
 }
 
 /* =========================================================
@@ -223,21 +271,28 @@ async function loadSupabase() {
    ========================================================= */
 function buildPhases(w) {
   const phases = [];
-  const ex = Array.isArray(w.exercises) ? w.exercises : [];
+  const ex = Array.isArray(w.exercises) ? w.exercises.map((e) => (typeof e === "string" ? { name: e } : e)) : [];
   if (w.warmup_seconds > 0) phases.push({ type: "warmup", label: "Get ready", seconds: w.warmup_seconds, round: 0 });
   for (let i = 1; i <= w.rounds; i++) {
-    phases.push({ type: "work", label: ex.length ? ex[(i - 1) % ex.length] : "Work", seconds: w.work_seconds, round: i });
-    if (w.rest_seconds > 0 && i < w.rounds) phases.push({ type: "rest", label: "Rest", seconds: w.rest_seconds, round: i });
+    const e = ex.length ? ex[(i - 1) % ex.length] : null;
+    const work = e?.work_seconds ?? w.work_seconds;
+    const rest = e?.rest_seconds ?? w.rest_seconds;
+    phases.push({ type: "work", label: e ? e.name : "Work", seconds: work, round: i });
+    if (rest > 0 && i < w.rounds) phases.push({ type: "rest", label: "Rest", seconds: rest, round: i });
   }
   return phases;
 }
 
+const workoutTotal = (w) => buildPhases(w).reduce((a, p) => a + p.seconds, 0);
+
 class IntervalTimer {
   #phases; #index = 0; #remainingMs; #endAt = null; #id = null; #cb;
+  #activeMs = 0; #activeSince = null; #skipped = new Set();
+  navigated = false; // true once the user used Skip/Back
 
   constructor(phases, callbacks) {
     this.#phases = phases;
-    this.#cb = callbacks;
+    this.#cb = callbacks; // { onTick(remainingMs, phase), onPhase(phase, index), onDone() }
     this.#remainingMs = phases[0].seconds * 1000;
   }
 
@@ -250,7 +305,9 @@ class IntervalTimer {
 
   resume() {
     if (this.running) return;
-    this.#endAt = Date.now() + this.#remainingMs;
+    const now = Date.now();
+    this.#endAt = now + this.#remainingMs;
+    this.#activeSince = now;
     this.#id = setInterval(() => this.#tick(), 200);
     this.#tick();
   }
@@ -258,39 +315,71 @@ class IntervalTimer {
   pause() {
     if (!this.running) return;
     this.#remainingMs = Math.max(0, this.#endAt - Date.now());
-    this.#endAt = null;
-    clearInterval(this.#id);
+    this.stop();
   }
 
   stop() {
+    if (this.#activeSince !== null) {
+      this.#activeMs += Date.now() - this.#activeSince;
+      this.#activeSince = null;
+    }
     this.#endAt = null;
     clearInterval(this.#id);
   }
 
-  elapsedSeconds() {
-    let before = 0;
-    for (let i = 0; i < this.#index; i++) before += this.#phases[i].seconds;
+  /** Skip to the next phase (finishes the workout from the last one). */
+  skip() {
+    if (this.#index >= this.#phases.length) return;
+    if (this.#phases[this.#index].type === "work") this.#skipped.add(this.#index);
+    this.navigated = true;
+    this.#goTo(this.#index + 1);
+  }
+
+  /** Restart the current phase, or go to the previous one if it just began. */
+  back() {
+    if (this.#index >= this.#phases.length) return;
     const cur = this.#phases[this.#index];
     const remaining = this.running ? Math.max(0, this.#endAt - Date.now()) : this.#remainingMs;
-    return Math.round(before + (cur ? cur.seconds - remaining / 1000 : 0));
+    const elapsedMs = cur.seconds * 1000 - remaining;
+    const target = elapsedMs > 3000 || this.#index === 0 ? this.#index : this.#index - 1;
+    for (const i of [...this.#skipped]) if (i >= target) this.#skipped.delete(i); // will be redone
+    this.navigated = true;
+    this.#goTo(target);
+  }
+
+  /** Wall-clock time actually spent working out (pauses excluded). */
+  activeSeconds() {
+    const live = this.#activeSince !== null ? Date.now() - this.#activeSince : 0;
+    return Math.round((this.#activeMs + live) / 1000);
   }
 
   roundsCompleted() {
     let n = 0;
-    for (let i = 0; i < this.#index; i++) if (this.#phases[i].type === "work") n++;
+    for (let i = 0; i < this.#index; i++) if (this.#phases[i].type === "work" && !this.#skipped.has(i)) n++;
     return n;
+  }
+
+  #goTo(i) {
+    if (i >= this.#phases.length) { this.#finish(); return; }
+    this.#index = i;
+    this.#remainingMs = this.#phases[i].seconds * 1000;
+    if (this.running) this.#endAt = Date.now() + this.#remainingMs;
+    this.#cb.onPhase(this.#phases[i], i);
+    this.#cb.onTick(this.#remainingMs, this.#phases[i]); // updates the display even while paused
+  }
+
+  #finish() {
+    this.#index = this.#phases.length;
+    this.stop();
+    this.#cb.onDone();
   }
 
   #tick() {
     let remaining = this.#endAt - Date.now();
     while (remaining <= 0) {
       this.#index++;
-      if (this.#index >= this.#phases.length) {
-        this.stop();
-        this.#cb.onDone();
-        return;
-      }
-      remaining += this.#phases[this.#index].seconds * 1000;
+      if (this.#index >= this.#phases.length) { this.#finish(); return; }
+      remaining += this.#phases[this.#index].seconds * 1000; // carry the overshoot
       this.#endAt = Date.now() + remaining;
       this.#cb.onPhase(this.#phases[this.#index], this.#index);
     }
@@ -322,7 +411,7 @@ const sound = {
 
 let wakeLock = null;
 async function lockScreen() {
-  if (wakeLock) return; // don't stack locks on repeated visibility changes
+  if (wakeLock) return;
   try {
     wakeLock = await navigator.wakeLock?.request("screen");
     wakeLock?.addEventListener("release", () => { wakeLock = null; });
@@ -342,6 +431,9 @@ document.addEventListener("visibilitychange", () => {
    ========================================================= */
 let db;
 
+const HISTORY_FETCH = 400; // enough for stats/streaks
+const HISTORY_SHOW = 50;   // rows drawn in the list
+
 const api = {
   async listWorkouts() {
     const { data, error } = await db.from("workouts").select("*").order("created_at", { ascending: false });
@@ -359,9 +451,9 @@ const api = {
   async listSessions() {
     const { data, error } = await db
       .from("sessions")
-      .select("workout_name,duration_seconds,rounds_completed,completed,created_at") // only what History shows
+      .select("workout_name,duration_seconds,rounds_completed,completed,created_at")
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(HISTORY_FETCH);
     if (error) throw error;
     return data;
   },
@@ -429,7 +521,6 @@ const PRESETS = [
   mk("HIIT", "Advanced", "40 seconds on, 20 off, 8 rounds.", [], { warmup: 10, rounds: 8, work: 40, rest: 20 }),
 ];
 
-// group + sort once, not on every category click
 const PRESETS_BY_CATEGORY = Object.fromEntries(
   CATEGORIES.map((c) => [
     c,
@@ -441,6 +532,10 @@ const PRESETS_BY_CATEGORY = Object.fromEntries(
    rendering
    ========================================================= */
 let activeCategory = CATEGORIES[0];
+
+const summaryLine = (w, prefix) =>
+  `${prefix} × ${w.work_seconds}s work` + (w.rest_seconds ? ` / ${w.rest_seconds}s rest` : "") +
+  (hasCustomTiming(w) ? " (custom times)" : "") + ` · ${fmtLong(workoutTotal(w))}`;
 
 function renderCategoryBar() {
   $("#category-bar").replaceChildren(...CATEGORIES.map((c) =>
@@ -459,10 +554,8 @@ function renderPresets() {
       el("div", { class: "flex-grow-1" },
         el("div", { class: "workout-name" }, p.level),
         el("div", { class: "small" }, p.desc),
-        p.exercises.length ? el("div", { class: "small text-secondary" }, p.exercises.join(", ")) : "",
-        el("div", { class: "text-secondary small" },
-          `${p.rounds} rounds × ${p.work_seconds}s work` + (p.rest_seconds ? ` / ${p.rest_seconds}s rest` : "") +
-          ` · ${fmtLong(workoutTotal(p))}`)),
+        p.exercises.length ? el("div", { class: "small text-secondary" }, p.exercises.map(exLabel).join(", ")) : "",
+        el("div", { class: "text-secondary small" }, summaryLine(p, `${p.rounds} rounds`))),
       el("button", { class: "btn btn-work", onclick: () => startRun(p) }, "Start"),
       el("button", { class: "btn btn-outline-secondary btn-sm", onclick: (e) => busy(e.currentTarget, () => saveCopy(p)) }, "Save a copy"))
   ));
@@ -496,16 +589,79 @@ function renderWorkouts() {
     el("div", { class: "panel p-3 d-flex align-items-center gap-3" },
       el("div", { class: "flex-grow-1" },
         el("div", { class: "workout-name" }, w.name),
-        el("div", { class: "text-secondary small" },
-          `${w.rounds} × ${w.work_seconds}s work` + (w.rest_seconds ? ` / ${w.rest_seconds}s rest` : "") +
-          ` · ${fmtLong(workoutTotal(w))}`),
-        w.exercises?.length ? el("div", { class: "small" }, w.exercises.join(", ")) : ""),
+        el("div", { class: "text-secondary small" }, summaryLine(w, `${w.rounds}`)),
+        w.exercises?.length ? el("div", { class: "small" }, w.exercises.map(exLabel).join(", ")) : ""),
       el("button", { class: "btn btn-work", onclick: () => startRun(w) }, "Start"),
       el("button", { class: "btn btn-outline-secondary btn-sm", "aria-label": `Delete ${w.name}`, onclick: () => removeWorkout(w) }, "Delete"))
   ));
 }
 
-/* ---- history: loaded lazily, only when the tab is open and data is stale ---- */
+/* ---- history stats ---- */
+// whole local calendar days as integers, so streak math ignores DST and time of day
+const dayNum = (d) => Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
+
+function computeStats(sessions) {
+  const now = new Date();
+  const today = dayNum(now);
+  const weekStart = today - ((now.getDay() + 6) % 7); // Monday
+  const days = new Set();
+  const perDay = new Array(7).fill(0); // seconds, oldest -> today
+  let weekCount = 0, weekSec = 0;
+
+  for (const s of sessions) {
+    const dn = dayNum(new Date(s.created_at));
+    days.add(dn);
+    if (dn >= weekStart) { weekCount++; weekSec += s.duration_seconds; }
+    const ago = today - dn;
+    if (ago >= 0 && ago < 7) perDay[6 - ago] += s.duration_seconds;
+  }
+
+  // current streak: still alive if you trained today OR yesterday
+  let current = 0;
+  for (let d = days.has(today) ? today : today - 1; days.has(d); d--) current++;
+
+  let best = 0, run = 0, prev = null;
+  for (const d of [...days].sort((a, b) => a - b)) {
+    run = prev !== null && d === prev + 1 ? run + 1 : 1;
+    if (run > best) best = run;
+    prev = d;
+  }
+  return { today, current, best, weekCount, weekSec, perDay };
+}
+
+function renderStats(sessions) {
+  const box = $("#history-stats");
+  if (!sessions.length) { box.replaceChildren(); return; }
+  const st = computeStats(sessions);
+  const card = (value, label) =>
+    el("div", { class: "col-4" },
+      el("div", { class: "panel p-3 text-center h-100" },
+        el("div", { class: "display-font fs-2 lh-1" }, value),
+        el("div", { class: "text-secondary small mt-1" }, label)));
+
+  const max = Math.max(...st.perDay, 1);
+  const cols = st.perDay.map((sec, i) => {
+    const dn = st.today - 6 + i;
+    const letter = new Date(dn * 864e5).toLocaleDateString(undefined, { weekday: "narrow", timeZone: "UTC" });
+    const mins = Math.round(sec / 60);
+    return el("div", { class: "week-col", title: `${mins} min` },
+      el("div", { class: "week-bar-wrap" },
+        el("div", { class: "week-bar" + (sec ? "" : " empty"), style: `height:${Math.max(4, (sec / max) * 100)}%` })),
+      el("div", { class: "small text-secondary mt-1" }, letter));
+  });
+
+  box.replaceChildren(
+    el("div", { class: "row g-2 mb-3" },
+      card(String(st.current), st.current === 1 ? "Day streak" : "Day streak"),
+      card(String(st.weekCount), "Workouts this week"),
+      card(String(Math.round(st.weekSec / 60)), "Min this week")),
+    el("div", { class: "panel p-3 mb-3" },
+      el("div", { class: "d-flex gap-2" }, ...cols),
+      el("div", { class: "text-secondary small mt-2" }, `Last 7 days · best streak ${st.best} day${st.best === 1 ? "" : "s"}`))
+  );
+}
+
+/* ---- history: lazy-loaded ---- */
 let historyStale = true;
 let activeTab = "workouts";
 
@@ -514,15 +670,16 @@ async function renderHistory() {
   const list = $("#history-list");
   try {
     const sessions = await api.listSessions();
+    renderStats(sessions);
     const totalSec = sessions.reduce((a, s) => a + s.duration_seconds, 0);
     $("#history-summary").textContent = sessions.length
-      ? `${sessions.length} recent session${sessions.length > 1 ? "s" : ""} · ${fmtLong(totalSec)} total`
+      ? `${sessions.length} session${sessions.length > 1 ? "s" : ""} · ${fmtLong(totalSec)} total`
       : "";
     if (!sessions.length) {
       list.replaceChildren(el("p", { class: "text-secondary text-center py-3" }, "Finish a workout and it shows up here."));
       return;
     }
-    list.replaceChildren(...sessions.map((s) =>
+    list.replaceChildren(...sessions.slice(0, HISTORY_SHOW).map((s) =>
       el("div", { class: "panel px-3 py-2 d-flex justify-content-between align-items-center" },
         el("div", {},
           el("div", { class: "fw-semibold" }, s.workout_name),
@@ -565,10 +722,10 @@ async function refreshWorkouts() {
    ========================================================= */
 let runner = null;   // { timer, workout }
 
-// cache DOM nodes: the tick handler runs ~5x per second
 const run = {
   view: $("#view-run"), phase: $("#run-phase"), time: $("#run-time"),
-  bar: $("#run-progress"), meta: $("#run-meta"), pause: $("#run-pause"), quit: $("#run-quit"),
+  bar: $("#run-progress"), meta: $("#run-meta"),
+  back: $("#run-back"), pause: $("#run-pause"), skip: $("#run-skip"), quit: $("#run-quit"),
 };
 
 function startRun(workout) {
@@ -594,7 +751,7 @@ function startRun(workout) {
     onTick(remainingMs, phase) {
       run.bar.style.transform = `scaleX(${1 - remainingMs / (phase.seconds * 1000)})`;
       const sec = Math.ceil(remainingMs / 1000);
-      if (sec === lastSec) return; // text only changes once per second
+      if (sec === lastSec) return;
       lastSec = sec;
       run.time.textContent = fmtClock(sec);
       if (sec <= 3) sound.beep(880, 100);
@@ -605,7 +762,7 @@ function startRun(workout) {
       run.time.textContent = fmtClock(0);
       run.bar.style.transform = "scaleX(1)";
       run.meta.textContent = `${totalRounds} rounds complete`;
-      run.pause.hidden = true;
+      run.pause.hidden = run.back.hidden = run.skip.hidden = true;
       run.quit.textContent = "Close";
       sound.beep(1318, 500);
       await saveSession(true);
@@ -613,7 +770,7 @@ function startRun(workout) {
   });
 
   runner = { timer, workout };
-  run.pause.hidden = false;
+  run.pause.hidden = run.back.hidden = run.skip.hidden = false;
   run.pause.textContent = "Pause";
   run.quit.textContent = "Quit";
   run.view.hidden = false;
@@ -624,8 +781,10 @@ function startRun(workout) {
 async function saveSession(completed) {
   if (!runner) return;
   const { timer, workout } = runner;
-  const duration = completed ? workoutTotal(workout) : timer.elapsedSeconds();
-  const rounds = completed ? workout.rounds : timer.roundsCompleted();
+  // an untouched full run is exactly the planned length; otherwise use real time spent
+  const clean = completed && !timer.navigated;
+  const duration = clean ? workoutTotal(workout) : timer.activeSeconds();
+  const rounds = clean ? workout.rounds : timer.roundsCompleted();
   if (duration < 1) return;
   try {
     await api.createSession({
@@ -647,22 +806,34 @@ function closeRun() {
   document.body.style.overflow = "";
 }
 
-run.pause.addEventListener("click", () => {
+function togglePause() {
   if (!runner) return;
   const { timer } = runner;
   if (timer.running) { timer.pause(); run.pause.textContent = "Resume"; }
   else { sound.init(); timer.resume(); run.pause.textContent = "Pause"; }
-});
+}
+
+run.pause.addEventListener("click", togglePause);
+run.skip.addEventListener("click", () => runner?.timer.skip());
+run.back.addEventListener("click", () => runner?.timer.back());
 
 run.quit.addEventListener("click", async () => {
   if (!runner) return;
   if (run.view.dataset.type !== "done") {
-    const wasRunning = runner.timer.running;   // don't un-pause a paused workout on "Cancel"
+    const wasRunning = runner.timer.running;
     runner.timer.pause();
     if (confirm("Stop this workout? Your progress will be saved to History.")) await saveSession(false);
     else { if (wasRunning) runner.timer.resume(); return; }
   }
   closeRun();
+});
+
+// keyboard: ← back, → skip, space pause/resume
+document.addEventListener("keydown", (e) => {
+  if (!runner || run.view.hidden || run.view.dataset.type === "done") return;
+  if (e.key === "ArrowRight") { e.preventDefault(); runner.timer.skip(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); runner.timer.back(); }
+  else if (e.key === " " && !e.target.closest("button")) { e.preventDefault(); togglePause(); }
 });
 
 /* =========================================================
@@ -683,15 +854,13 @@ function readTimingFields() {
   };
 }
 function readWorkoutForm() {
-  return {
-    name: wf.name.value.trim(),
-    ...readTimingFields(),
-    exercises: wf.ex.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 30).map((x) => x.slice(0, 60)),
-  };
+  return { name: wf.name.value.trim(), ...readTimingFields(), exercises: parseExercises(wf.ex.value) };
 }
-// total only needs the numbers, so skip parsing the textarea
-function updateTotal() { wf.total.textContent = `Total: ${fmtLong(workoutTotal(readTimingFields()))}`; }
-for (const f of [wf.warmup, wf.rounds, wf.work, wf.rest]) f.addEventListener("input", updateTotal);
+// per-exercise times change the total, so the textarea counts now too
+function updateTotal() {
+  wf.total.textContent = `Total: ${fmtLong(workoutTotal({ ...readTimingFields(), exercises: parseExercises(wf.ex.value) }))}`;
+}
+for (const f of [wf.warmup, wf.rounds, wf.work, wf.rest, wf.ex]) f.addEventListener("input", updateTotal);
 
 $("#workout-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -702,6 +871,7 @@ $("#workout-form").addEventListener("submit", async (e) => {
       await api.createWorkout(readWorkoutForm());
       wf.name.value = "";
       wf.ex.value = "";
+      updateTotal();
       await refreshWorkouts();
     } catch (err) { showAlert(err.message); }
   });
@@ -739,8 +909,7 @@ let currentUserId; // undefined = nothing handled yet
 
 async function onSession(session) {
   const uid = session?.user?.id ?? null;
-  // Supabase also fires this for TOKEN_REFRESHED / USER_UPDATED; same user = nothing to reload
-  if (uid === currentUserId) return;
+  if (uid === currentUserId) return; // TOKEN_REFRESHED etc. for the same user
   currentUserId = uid;
 
   if (!uid) {
@@ -761,10 +930,8 @@ async function onSession(session) {
 (async function main() {
   try {
     db = await loadSupabase();
-    // INITIAL_SESSION fires right after subscribing, so no separate getSession() call is needed
     db.auth.onAuthStateChange((_event, session) => {
-      // defer: calling supabase inside this callback can deadlock the client
-      setTimeout(() => onSession(session), 0);
+      setTimeout(() => onSession(session), 0); // defer: avoids a supabase-js deadlock
     });
   } catch (err) {
     $("#view-loading").textContent = "";
